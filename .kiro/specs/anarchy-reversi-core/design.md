@@ -13,6 +13,7 @@
 - 二段階ターンシステム（配置フェーズ + 裏返しフェーズ）の実装
 - リアルタイムスコア表示
 - ゲームリセット機能
+- 裏返しフェーズ中に配置した石の位置をハイライト表示
 
 ### Non-Goals
 - オンライン対戦（WebSocket通信） — 後続フェーズで実装
@@ -124,7 +125,7 @@ sequenceDiagram
         C->>L: isValidMove確認
         L-->>C: true
         C->>S: placePiece dispatch
-        S->>S: 石配置 + phase を flipping に変更 + score再計算
+        S->>S: 石配置 + placedCell記録 + phase を flipping に変更 + score再計算
     else Flipping Phase - フリップ
         P->>C: 相手の石をクリック
         C->>S: flipPiece dispatch
@@ -137,7 +138,7 @@ sequenceDiagram
         P->>S: endTurn dispatch
         S->>L: hasValidMoves確認
         L-->>S: true/false
-        S->>S: 手番交代 + phase を placement に変更
+        S->>S: 手番交代 + phase を placement に変更 + placedCellクリア
     end
 ```
 
@@ -170,13 +171,24 @@ sequenceDiagram
 | 4.1 | 盤面リセット | gameSlice | resetGame | ゲームリセット |
 | 4.2 | スコアリセット | gameSlice | resetGame | ゲームリセット |
 | 4.3 | 手番リセット | gameSlice | resetGame | ゲームリセット |
+| 5.1 | 配置位置の状態記録 | gameSlice | GameState.placedCell, placePiece | 配置フェーズ |
+| 5.2 | ハイライト表示 | Cell | CellProps.isPlaced | 裏返しフェーズ |
+| 5.3 | 子供にわかりやすい視覚的差異 | Cell | CellProps.isPlaced | - |
+| 5.4 | 裏返し可能セルと混同しないデザイン | Cell | CellProps.isPlaced | - |
+| 5.5 | ハイライト開始 | gameSlice, Board, Cell | placePiece, BoardProps.placedCell | 配置→裏返し遷移 |
+| 5.6 | ハイライトクリア（手番終了） | gameSlice | endTurn | ターン遷移 |
+| 5.7 | ハイライトクリア（リセット） | gameSlice | resetGame | ゲームリセット |
+| 5.8 | 配置フェーズ中はハイライト非表示 | Board | BoardProps.placedCell, phase | - |
+| 5.9 | aria-labelに配置済み情報 | Cell | CellProps.isPlaced | - |
+| 5.10 | prefers-reduced-motion対応 | Cell | index.css | - |
+| 5.11 | 十分なコントラスト確保 | Cell | index.css | - |
 
 ## Components and Interfaces
 
 | Component | Domain/Layer | Intent | Req Coverage | Key Dependencies | Contracts |
 |-----------|-------------|--------|--------------|------------------|-----------|
-| Board | UI / components | 8x8グリッド盤面の描画 | 1.1, 1.4, 1.5 | Cell (P0) | State |
-| Cell | UI / components | 個別セルの描画と操作受付 | 1.2, 1.5, 2.4, 2.5, 2.7, 2.11 | Piece (P1) | - |
+| Board | UI / components | 8x8グリッド盤面の描画 | 1.1, 1.4, 1.5, 5.5, 5.8 | Cell (P0) | State |
+| Cell | UI / components | 個別セルの描画と操作受付 | 1.2, 1.5, 2.4, 2.5, 2.7, 2.11, 5.2, 5.3, 5.4, 5.9, 5.10, 5.11 | Piece (P1) | - |
 | Piece | UI / components | 石の視覚表示 | 1.2 | - | - |
 | GameInfo | UI / components | 手番・フェーズ表示と手番終了操作 | 2.1, 2.9 | gameSlice (P0) | State |
 | ScoreBoard | UI / components | スコア表示 | 3.1, 3.2, 3.3 | gameSlice (P0) | State |
@@ -190,13 +202,14 @@ sequenceDiagram
 | Field | Detail |
 |-------|--------|
 | Intent | 8x8グリッド形式でゲーム盤面を描画し、セルクリックイベントを子コンポーネントに伝播する |
-| Requirements | 1.1, 1.4, 1.5 |
+| Requirements | 1.1, 1.4, 1.5, 5.5, 5.8 |
 
 **Responsibilities & Constraints**
 - 8x8のCSS Gridレイアウトで盤面を構成
 - ボード全体のレスポンシブサイズ調整（`max-w-2xl`、アスペクト比維持）
 - 各セルの状態に応じてCellコンポーネントを描画
 - 合法手・裏返し可能セルの判定結果を各Cellに伝達
+- 配置した石のハイライト判定（`placedCell`と`phase`から`isPlaced`を導出）を各Cellに伝達
 
 **Dependencies**
 - Inbound: GameRoom — ボードの配置先ページ (P0)
@@ -214,6 +227,7 @@ interface BoardProps {
   currentTurn: PlayerColor;
   flippingCells: Position[];
   flippedCells: Position[];
+  placedCell: Position | null;          // 5.5, 5.8: 配置した石の位置（ハイライト表示用）
   onCellClick: (row: number, col: number) => void;
   onFlipEnd: (row: number, col: number) => void;
 }
@@ -226,18 +240,20 @@ interface BoardProps {
 - `flippedCells`はロジック用（ターン中の裏返し済みセル追跡、手番終了までクリアされない）
 - Tailwind CSSの`grid grid-cols-8`で8列グリッドを構成
 - 既存GameRoomの`aspect-square max-w-2xl mx-auto`コンテナ内に配置
+- `placedCell`と`phase`から各セルの`isPlaced`を導出: `phase === 'flipping' && placedCell?.row === rowIdx && placedCell?.col === colIdx`（5.5, 5.8）
 
 #### Cell
 
 | Field | Detail |
 |-------|--------|
 | Intent | 個別のセルを描画し、状態に応じた視覚表示とクリック操作を提供する |
-| Requirements | 1.2, 1.5, 2.4, 2.5, 2.7, 2.11 |
+| Requirements | 1.2, 1.5, 2.4, 2.5, 2.7, 2.11, 5.2, 5.3, 5.4, 5.9, 5.10, 5.11 |
 
 **Responsibilities & Constraints**
 - セル状態（黒石・白石・空）に応じた背景・石の表示
 - 配置可能な位置のハイライト表示（半透明インジケータ）
 - 裏返し可能な石のインタラクション表示（ホバー/タップ時のフィードバック）
+- 配置した石のハイライト表示（セル背景のパルスアニメーション、reduced-motion時は静的背景色）
 - 最低44x44pxのタッチターゲットを確保
 - クリックイベントの親への伝播
 
@@ -252,6 +268,7 @@ interface CellProps {
   state: CellState;
   isValidMove: boolean;
   isFlippable: boolean;
+  isPlaced?: boolean;                   // 5.2: このセルが今ターンで配置された石か
   onClick: () => void;
 }
 ```
@@ -259,6 +276,9 @@ interface CellProps {
 **Implementation Notes**
 - `isValidMove`がtrueの場合、半透明の石またはドットでインジケータ表示
 - `isFlippable`がtrueの場合、ホバー時にカーソル変更やハイライトで裏返し可能であることを示す（相手の石の裏返しと裏返し済みの石のアンフリップの両方を含む）
+- `isPlaced`がtrueの場合、セル背景にパルスアニメーション（`placed-highlight`キーフレーム）を適用（5.2, 5.3）。`prefers-reduced-motion`時は静的な背景色に切り替え（5.10）
+- `isPlaced`がtrueの場合、`aria-label`に「（このターンに配置）」を追加（5.9）
+- ハイライトの背景色は裏返し可能セルのホバーフィードバック（`hover:bg-green-500`）と色相が異なる黄色系を使用し混同を防止（5.4）
 - 無効な操作（配置フェーズで合法手でない位置、裏返しフェーズで空きセルなど）のクリックは`onClick`を呼ばない
 
 #### Piece
@@ -337,15 +357,15 @@ interface ScoreBoardProps {
 
 | Field | Detail |
 |-------|--------|
-| Intent | ゲームの全状態（盤面、手番、フェーズ、スコア）を管理し、各アクションに応じた状態遷移を実行する |
-| Requirements | 1.3, 2.1, 2.2, 2.3, 2.5, 2.6, 2.7, 2.8, 2.9, 2.10, 3.2, 4.1, 4.2, 4.3 |
+| Intent | ゲームの全状態（盤面、手番、フェーズ、スコア、配置石位置）を管理し、各アクションに応じた状態遷移を実行する |
+| Requirements | 1.3, 2.1, 2.2, 2.3, 2.5, 2.6, 2.7, 2.8, 2.9, 2.10, 3.2, 4.1, 4.2, 4.3, 5.1, 5.5, 5.6, 5.7 |
 
 **Responsibilities & Constraints**
 - 盤面状態、手番、フェーズ、スコアの一元管理
-- `placePiece`: 指定位置に手番の色の石を配置し、フェーズを`flipping`に遷移
+- `placePiece`: 指定位置に手番の色の石を配置し、`placedCell`に位置を記録し（5.1）、フェーズを`flipping`に遷移
 - `flipPiece`: 指定位置の相手の石を手番の色に変更、または裏返し済みの石を元の色に戻す（アンフリップ）
-- `endTurn`: 手番を切り替え、次の手番に合法手がない場合は自動パス
-- `resetGame`: 全状態を初期状態（中央4マス配置、黒番、配置フェーズ）にリセット
+- `endTurn`: 手番を切り替え、`placedCell`をクリアし（5.6）、次の手番に合法手がない場合は自動パス
+- `resetGame`: 全状態を初期状態（中央4マス配置、黒番、配置フェーズ、`placedCell`=null）にリセット（5.7）
 - 各アクション後にスコアを自動再計算
 
 **Dependencies**
@@ -372,11 +392,11 @@ interface GameSliceReducers {
 - Preconditions (placePiece): `phase === 'placement'`、指定位置が`getValidMoves`の結果に含まれる
 - Preconditions (flipPiece): `phase === 'flipping'`、指定位置に相手の色の石がある、または`flippedCells`に含まれる裏返し済みの石
 - Preconditions (endTurn): `phase === 'flipping'`、`flipCount >= 1`
-- Postconditions (placePiece): 石が配置、`phase`が`'flipping'`に変更、スコア再計算
+- Postconditions (placePiece): 石が配置、`placedCell`に配置位置を記録（5.1）、`phase`が`'flipping'`に変更、スコア再計算
 - Postconditions (flipPiece - フリップ): 石が裏返し、`flippedCells`に追加、`flipCount`増加、スコア再計算
 - Postconditions (flipPiece - アンフリップ): 石が元の色に戻り、`flippedCells`から削除、`flipCount`減少、スコア再計算
-- Postconditions (endTurn): `currentTurn`が切り替わり、`phase`が`'placement'`に変更、`flippedCells`/`flippingCells`クリア、`flipCount`リセット。次の手番に合法手がなく、元の手番に合法手がある場合、再度`currentTurn`を切り替え（自動パス）
-- Postconditions (resetGame): 初期盤面（中央4マス配置）、黒番、`placement`フェーズ、初期スコア、`flippedCells`/`flippingCells`空、`flipCount`=0
+- Postconditions (endTurn): `currentTurn`が切り替わり、`phase`が`'placement'`に変更、`flippedCells`/`flippingCells`クリア、`flipCount`リセット、`placedCell`=null（5.6）。次の手番に合法手がなく、元の手番に合法手がある場合、再度`currentTurn`を切り替え（自動パス）
+- Postconditions (resetGame): 初期盤面（中央4マス配置）、黒番、`placement`フェーズ、初期スコア、`flippedCells`/`flippingCells`空、`flipCount`=0、`placedCell`=null（5.7）
 - Invariants: スコアは常に盤面から正確に導出される
 
 ##### State Management
@@ -398,6 +418,7 @@ interface GameState {
   flippingCells: Position[];   // アニメーション表示用（完了後にクリア）
   flippedCells: Position[];    // ターン中の裏返し済みセル追跡用（手番終了までクリアされない）
   flipCount: number;           // 裏返し回数（手番終了ボタンの活性化判定に使用）
+  placedCell: Position | null; // 5.1: 配置した石の位置（裏返しフェーズ中のハイライト表示用、手番終了でクリア）
   roomId: string | null;
   playerId: string | null;
   isConnected: boolean;
@@ -470,6 +491,7 @@ classDiagram
         +Position[] flippingCells
         +Position[] flippedCells
         +number flipCount
+        +Position placedCell
     }
 
     class Board {
@@ -522,6 +544,7 @@ classDiagram
 - `score`: `board`から`calculateScore`関数で計算される派生データ。Reduxの各reducer内で盤面変更後に再計算
 - `currentTurn`: 現在の手番プレイヤー。`endTurn`アクション時に切り替え
 - `phase`: 現在のゲームフェーズ。`placePiece`で`'flipping'`に、`endTurn`で`'placement'`に遷移
+- `placedCell`: 配置した石の位置。`placePiece`で設定、`endTurn`/`resetGame`/`leaveRoom`で`null`にクリア。裏返しフェーズ中のハイライト表示に使用（5.1）
 
 **初期状態**:
 
@@ -536,6 +559,7 @@ classDiagram
 | flipCount | `0` |
 | roomId | `null` |
 | playerId | `null` |
+| placedCell | `null` |
 | isConnected | `false` |
 
 ## Error Handling
@@ -566,14 +590,19 @@ classDiagram
 
 ### Unit Tests: gameSlice
 - `placePiece`: 合法手に石が配置され、フェーズが`flipping`に遷移することを確認
+- `placePiece`: `placedCell`に配置位置が記録されることを確認（5.1）
 - `flipPiece`: 相手の石が裏返され、スコアが更新されることを確認
 - `endTurn`: 手番が切り替わり、フェーズが`placement`に遷移することを確認
+- `endTurn`: `placedCell`が`null`にクリアされることを確認（5.6）
 - `endTurn`: 次の手番に合法手がない場合、自動パスされることを確認
-- `resetGame`: 全状態が初期状態にリセットされることを確認
+- `resetGame`: 全状態が初期状態にリセットされることを確認（`placedCell`=null含む）（5.7）
 
 ### Component Tests: React Testing Library
 - Board: 8x8（64個）のセルが描画されることを確認
+- Board: 裏返しフェーズ中に`placedCell`に対応するCellに`isPlaced`が渡されることを確認（5.5, 5.8）
 - Cell: 各状態（黒・白・空・合法手ハイライト）の視覚表示を確認
+- Cell: `isPlaced`がtrueの場合にハイライトCSSクラスが適用されることを確認（5.2）
+- Cell: `isPlaced`がtrueの場合に`aria-label`に配置済み情報が含まれることを確認（5.9）
 - Cell: クリックイベントが正しくハンドラーに伝播されることを確認
 - GameInfo: 手番表示と「手番終了」ボタンの有効化/無効化を確認
 - ScoreBoard: スコア表示が正しいことを確認
