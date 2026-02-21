@@ -129,11 +129,62 @@
 - **Trade-offs**: リセットの発見しやすさはやや下がるが、誤操作防止を優先
 - **Follow-up**: なし
 
+### 配置した石のハイライト表示の実装方式調査
+- **Context**: 要件5.1-5.11で定義される、裏返しフェーズ中に配置した石を視覚的に強調する機能
+- **Sources Consulted**: 既存コードベース解析、CSSアニメーションパターン、WCAG 2.1ガイドライン
+- **Findings**:
+  - `GameState`に配置位置を追跡するフィールドが存在しない。`placePiece`アクションは`board[row][col]`を設定するのみ
+  - 既存の視覚状態パターン（`isValidMove`/`isFlippable`/`isFlipping`）と同じProp伝搬チェーンで実装可能
+  - 配置石のハイライトは非インタラクティブ（クリック操作なし）であり、`flippingCells`のようなアニメーション状態分離は不要
+  - `prefers-reduced-motion`対応が既存コードベースに未実装（`flip-piece`アニメーションにも適用なし）
+  - Tailwind CSS 4ではbox-shadowとring系ユーティリティでハイライト効果を実現可能
+- **Implications**: `GameState`に`placedCell: Position | null`フィールドを追加し、Board→Cellの既存Propチェーンに`isPlaced`を追加する設計
+
+### ハイライト視覚デザインの検討
+- **Context**: 要件5.2-5.4で求められる、子供にわかりやすく裏返し可能セルと混同しないデザイン
+- **Sources Consulted**: Tailwind CSS 4ユーティリティ、既存Cell.tsxのスタイリングパターン
+- **Findings**:
+  - 既存の視覚フィードバック一覧:
+    - 配置可能: 半透明ドット（`bg-black/20`）
+    - 裏返し可能: ホバー時に背景変更（`hover:bg-green-500`）
+    - フリップ中: 3D回転アニメーション（500ms）
+    - フォーカス: 黄色アウトライン（`outline-yellow-400`）
+  - ハイライトは上記と視覚的に区別する必要がある。候補:
+    - 黄色系のbox-shadow/ring（フォーカスアウトラインと同色のため不適切）
+    - パルスアニメーション（`@keyframes pulse-highlight`）+ 静的fallback
+    - セル背景色の変更（例: `bg-yellow-300/40`）
+  - 最終候補: セル背景にパルスアニメーション（`bg-yellow-200` ↔ `bg-green-600`の交互）+ `prefers-reduced-motion`時は静的な`bg-yellow-200/50`
+- **Implications**: index.cssに新しいキーフレームを追加し、CellコンポーネントでisPlaced時に適用
+
+## Design Decisions
+
+### Decision: 配置石ハイライトの状態管理方式
+- **Context**: 要件5.1で配置された石の位置を状態として記録する必要がある
+- **Alternatives Considered**:
+  1. `GameState`に`placedCell: Position | null`フィールドを追加（Redux管理）
+  2. `GameRoom`コンポーネント内のローカルstate（`useState`）で管理
+- **Selected Approach**: `GameState`に`placedCell: Position | null`フィールドを追加
+- **Rationale**: `placePiece`アクションのdispatch時に同時に設定でき、`endTurn`/`resetGame`/`leaveRoom`のリデューサーで一括クリアできる。patterns.mdのRedux状態設計パターンに準拠
+- **Trade-offs**: Redux storeに表示専用のフィールドが増えるが、ライフサイクル管理がリデューサー内で完結するため整合性が保証される
+- **Follow-up**: なし
+
+### Decision: ハイライトの視覚デザイン
+- **Context**: 要件5.2-5.4で子供にわかりやすく、裏返し可能セルと混同しないデザインが求められる
+- **Alternatives Considered**:
+  1. セル背景のパルスアニメーション（黄色系）+ reduced-motion時は静的背景
+  2. 石の周囲にリングエフェクト（`ring-4 ring-yellow-400`）
+  3. セルの枠線を太くする（`border-4 border-yellow-400`）
+- **Selected Approach**: セル背景のパルスアニメーション + reduced-motion時は静的背景色
+- **Rationale**: 背景色の変化は子供にも直感的にわかりやすく、既存のホバーフィードバック（`hover:bg-green-500`、裏返し可能セル用）と色相が異なるため混同しにくい。リングエフェクトはフォーカスインジケータ（`outline-yellow-400`）との混同リスクがある
+- **Trade-offs**: パルスアニメーションは注意を引く一方で、reduced-motion設定のユーザーにはアニメーションなしの静的表示に切り替わる
+- **Follow-up**: ユーザーテストで子供の視認性を確認
+
 ## Risks & Mitigations
 - **既存GameRoomページとの統合**: 既存のTODOプレースホルダーと遊び方説明の内容が新フローと整合しない → ミティゲーション: 既存レイアウト構造を維持しつつ、コンテンツを新仕様に合わせて更新
 - **合法手がない場合の連続パス**: 両プレイヤーとも合法手がない場合にUIが不明瞭になる可能性 → ミティゲーション: endTurnで1回のみパス判定するループガードを実装
 - **モバイルでのタッチ操作性**: 8x8グリッドのセルが小さくなりすぎる可能性 → ミティゲーション: 最小タッチターゲット44x44pxを確保し、ボード全体の最大幅を制限
 - **既存の型定義との整合性**: `GameState`型の拡張が既存コードに影響する可能性 → ミティゲーション: 既存フィールドを保持しつつ新フィールドを追加。破壊的変更なし
+- **ハイライトとフォーカスインジケータの混同**: 黄色系を両方に使用するとアクセシビリティ上の混乱を招く → ミティゲーション: ハイライトはセル背景色で表現し、フォーカスインジケータ（outline）とは異なるレイヤーで視覚的に分離
 
 ## References
 - [React 19 Documentation](https://react.dev/) — コンポーネント設計パターン
